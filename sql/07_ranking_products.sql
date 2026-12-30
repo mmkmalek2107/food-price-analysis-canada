@@ -1,81 +1,137 @@
 -- ==========================================================
--- ANALYSE 1
--- Produits les plus volatils
+-- 07_ranking_products.sql
 --
--- Question métier :
--- Quels produits ont connu les plus fortes variations
--- de prix entre leur minimum et leur maximum observés ?
+-- Purpose:
+-- Analyze food price volatility, historical price peaks,
+-- price recovery, and long-term price trajectories.
 --
--- Objectif :
--- Identifier les produits les plus sensibles aux
--- chocs de prix et à la saisonnalité.
+-- Source:
+-- food_prices_clean
+--
+-- Dataset:
+-- 106 food products
+-- January 2020 to September 2026
+--
+-- Methodology:
+-- Historical peak dates use the earliest occurrence
+-- when multiple observations share the maximum price.
+--
+-- Comparisons between 2020 and 2026 use January-September
+-- averages to reduce seasonal bias.
+--
+-- Important:
+-- Price variations are not official inflation rates.
+-- ==========================================================
+
+
+-- ==========================================================
+-- ANALYSIS 1
+-- HISTORICAL PRICE RANGE
+--
+-- Business Question:
+-- Which food products experienced the largest price
+-- differences between their historical minimum and maximum?
+--
+-- Methodology:
+-- Calculate the absolute and percentage difference
+-- between the minimum and maximum observed prices.
+--
+-- Note:
+-- This is a historical price range, not a statistical
+-- measure of volatility.
 -- ==========================================================
 
 WITH prix_min_max AS (
-SELECT
-	produit,
-	MIN(prix) AS prix_min,
-	MAX(prix) AS prix_max
-FROM
-	food_prices_clean
-GROUP BY produit
-)
-
-SELECT
-	produit,
-	prix_min,
-	prix_max,
-	ROUND((prix_max-prix_min),2) AS ecart_absolu,
-	ROUND(((prix_max-prix_min)*100)/prix_min) AS ecart_pourcentage
-FROM
-	prix_min_max
-ORDER BY ecart_pourcentage DESC;
-
-
--- ==========================================================
--- ANALYSE 2
--- Date du pic de prix
---
--- Question métier :
--- À quel moment chaque produit a-t-il atteint son
--- prix le plus élevé ?
---
--- Objectif :
--- Identifier les périodes où les pressions
--- inflationnistes ont été les plus fortes.
--- ==========================================================
-
-WITH prix_max AS (
     SELECT
         produit,
+        MIN(prix) AS prix_min,
         MAX(prix) AS prix_max
     FROM food_prices_clean
     GROUP BY produit
 )
+
 SELECT
-    fpc.produit,
-    pm.prix_max,
-    fpc.date AS date_du_pic
+    produit,
+    prix_min,
+    prix_max,
 
-FROM food_prices_clean fpc
+    ROUND(
+        prix_max - prix_min,
+        2
+    ) AS ecart_absolu,
 
-JOIN prix_max pm
-    ON fpc.produit = pm.produit
-   AND fpc.prix = pm.prix_max;
-   
+    ROUND(
+        ((prix_max - prix_min)
+        / NULLIF(prix_min, 0)) * 100,
+        2
+    ) AS ecart_pourcentage
+
+FROM prix_min_max
+
+ORDER BY ecart_pourcentage DESC, produit;
+
+
 -- ==========================================================
--- ANALYSE 3
--- Produits encore proches de leur sommet historique
+-- ANALYSIS 2
+-- HISTORICAL PRICE PEAKS
 --
--- Question métier :
--- Quels produits demeurent à proximité de leur
--- prix maximal observé ?
+-- Business Question:
+-- When did each food product reach its highest
+-- observed price?
 --
--- Objectif :
--- Identifier les produits dont les prix restent
--- sous une forte pression inflationniste.
--- Critère :
--- Prix final >= 95 % du prix maximal historique.
+-- Methodology:
+-- Rank observations by price descending and date ascending.
+--
+-- When multiple dates share the maximum price,
+-- select the earliest occurrence.
+--
+-- Expected:
+-- One observation per product.
+-- ==========================================================
+
+WITH ranked_prices AS (
+    SELECT
+        produit,
+        date,
+        prix,
+
+        ROW_NUMBER() OVER (
+            PARTITION BY produit
+            ORDER BY prix DESC, date ASC
+        ) AS rn
+
+    FROM food_prices_clean
+)
+
+SELECT
+    produit,
+    prix AS prix_max,
+    date AS date_du_pic
+
+FROM ranked_prices
+
+WHERE rn = 1
+
+ORDER BY date_du_pic DESC, produit;
+
+
+-- ==========================================================
+-- ANALYSIS 3
+-- PRODUCTS NEAR HISTORICAL PRICE PEAKS
+--
+-- Business Question:
+-- Which food products remain close to their
+-- historical maximum price?
+--
+-- Methodology:
+-- Compare September 2026 prices with historical maxima.
+--
+-- Threshold:
+-- Final price >= 95% of historical maximum.
+--
+-- Note:
+-- This analysis describes proximity to historical
+-- price peaks, not ongoing inflation.
 -- ==========================================================
 
 WITH prix_max AS (
@@ -97,174 +153,289 @@ prix_final AS (
 SELECT
     pf.produit,
     pm.prix_max,
-    pf.prix_final
+    pf.prix_final,
+
+    ROUND(
+        (pf.prix_final / NULLIF(pm.prix_max, 0)) * 100,
+        2
+    ) AS pourcentage_du_maximum
+
 FROM prix_final pf
+
 JOIN prix_max pm
     ON pf.produit = pm.produit
-WHERE prix_final >= prix_max * 0.95;
+
+WHERE pf.prix_final >= pm.prix_max * 0.95
+
+ORDER BY pourcentage_du_maximum DESC, pf.produit;
 
 
 -- ==========================================================
--- ANALYSE 4
--- Produits revenus près du niveau pré-pandémie
+-- ANALYSIS 4
+-- PRODUCTS NEAR THEIR 2020 PRICE LEVELS
 --
--- Question métier :
--- Quels produits affichent aujourd'hui un prix
--- similaire à celui observé en janvier 2020 ?
+-- Business Question:
+-- Which food products have prices close to their
+-- average 2020 levels?
 --
--- Objectif :
--- Identifier les produits dont les prix ont
--- relativement peu changé depuis la pandémie.
--- Critère :
--- Écart maximum de 10 %.
+-- Methodology:
+-- Compare January-September 2020 average prices
+-- with January-September 2026 average prices.
+--
+-- Threshold:
+-- Absolute percentage change <= 10%.
+--
+-- Note:
+-- This does not imply that prices remained stable
+-- throughout the entire period.
 -- ==========================================================
 
-WITH donnees_depart AS (
-SELECT
-	produit,
-	prix as prix_jan_2020
-FROM food_prices_clean
-WHERE date='2020-01-01'
+WITH prix_moyens AS (
+    SELECT
+        produit,
+
+        AVG(
+            CASE
+                WHEN date BETWEEN '2020-01-01'
+                              AND '2020-09-01'
+                THEN prix
+            END
+        ) AS prix_moyen_2020,
+
+        AVG(
+            CASE
+                WHEN date BETWEEN '2026-01-01'
+                              AND '2026-09-01'
+                THEN prix
+            END
+        ) AS prix_moyen_2026
+
+    FROM food_prices_clean
+
+    GROUP BY produit
 ),
 
-donnees_fin AS (
-SELECT
-	produit,
-	prix as prix_sept_2026
-FROM food_prices_clean
-WHERE date='2026-09-01'
-),
+variations AS (
+    SELECT
+        produit,
+        prix_moyen_2020,
+        prix_moyen_2026,
 
-analyses AS (
-SELECT
-	donnees_depart.produit,
-	donnees_depart.prix_jan_2020,
-	donnees_fin.prix_sept_2026,
-	round((prix_sept_2026 - prix_jan_2020),2) as ecart,
-	round((((prix_sept_2026 - prix_jan_2020)/prix_jan_2020)*100),2) as ecart_pourcentage
-FROM donnees_depart
-JOIN donnees_fin ON donnees_depart.produit=donnees_fin.produit
+        prix_moyen_2026 - prix_moyen_2020
+            AS ecart,
+
+        (
+            (prix_moyen_2026 - prix_moyen_2020)
+            / NULLIF(prix_moyen_2020, 0)
+        ) * 100 AS variation_pct
+
+    FROM prix_moyens
+
+    WHERE prix_moyen_2020 IS NOT NULL
+      AND prix_moyen_2026 IS NOT NULL
 )
 
 SELECT
-	produit,
-	prix_jan_2020,
-	prix_sept_2026,
-	ecart,
-	ecart_pourcentage
-FROM analyses
-WHERE ABS(ecart_pourcentage)<=10;
+    produit,
+
+    ROUND(prix_moyen_2020, 2)
+        AS prix_moyen_2020,
+
+    ROUND(prix_moyen_2026, 2)
+        AS prix_moyen_2026,
+
+    ROUND(ecart, 2) AS ecart,
+
+    ROUND(variation_pct, 2) AS variation_pct
+
+FROM variations
+
+WHERE ABS(variation_pct) <= 10
+
+ORDER BY ABS(variation_pct), produit;
+
 
 -- ==========================================================
--- ANALYSE 5
--- Produits moins chers qu'avant la pandémie
+-- ANALYSIS 5
+-- PRODUCTS CHEAPER THAN IN 2020
 --
--- Question métier :
--- Quels produits coûtent aujourd'hui moins cher
--- qu'en janvier 2020 ?
+-- Business Question:
+-- Which food products have lower average prices
+-- in 2026 compared with 2020?
 --
--- Objectif :
--- Identifier les produits ayant complètement
--- absorbé les hausses de prix sur la période.
+-- Methodology:
+-- Compare January-September averages for both years.
+--
+-- Criterion:
+-- Percentage change < 0%.
+--
+-- Note:
+-- A lower price in 2026 does not imply that the
+-- product experienced no intermediate price increases.
 -- ==========================================================
 
-WITH donnees_depart AS (
-SELECT
-	produit,
-	prix as prix_jan_2020
-FROM food_prices_clean
-WHERE date='2020-01-01'
+WITH prix_moyens AS (
+    SELECT
+        produit,
+
+        AVG(
+            CASE
+                WHEN date BETWEEN '2020-01-01'
+                              AND '2020-09-01'
+                THEN prix
+            END
+        ) AS prix_moyen_2020,
+
+        AVG(
+            CASE
+                WHEN date BETWEEN '2026-01-01'
+                              AND '2026-09-01'
+                THEN prix
+            END
+        ) AS prix_moyen_2026
+
+    FROM food_prices_clean
+
+    GROUP BY produit
 ),
 
-donnees_fin AS (
-SELECT
-	produit,
-	prix as prix_sept_2026
-FROM food_prices_clean
-WHERE date='2026-09-01'
-),
+variations AS (
+    SELECT
+        produit,
+        prix_moyen_2020,
+        prix_moyen_2026,
 
-analyses AS (
-SELECT
-	donnees_depart.produit,
-	donnees_depart.prix_jan_2020,
-	donnees_fin.prix_sept_2026,
-	round((prix_sept_2026 - prix_jan_2020),2) as ecart,
-	round((((prix_sept_2026 - prix_jan_2020)/prix_jan_2020)*100),2) as ecart_pourcentage
-FROM donnees_depart
-JOIN donnees_fin ON donnees_depart.produit=donnees_fin.produit
+        prix_moyen_2026 - prix_moyen_2020
+            AS ecart,
+
+        (
+            (prix_moyen_2026 - prix_moyen_2020)
+            / NULLIF(prix_moyen_2020, 0)
+        ) * 100 AS variation_pct
+
+    FROM prix_moyens
+
+    WHERE prix_moyen_2020 IS NOT NULL
+      AND prix_moyen_2026 IS NOT NULL
 )
 
 SELECT
-	produit,
-	prix_jan_2020,
-	prix_sept_2026,
-	ecart,
-	ecart_pourcentage
-FROM analyses
-WHERE ecart_pourcentage<0;
+    produit,
+
+    ROUND(prix_moyen_2020, 2)
+        AS prix_moyen_2020,
+
+    ROUND(prix_moyen_2026, 2)
+        AS prix_moyen_2026,
+
+    ROUND(ecart, 2) AS ecart,
+
+    ROUND(variation_pct, 2) AS variation_pct
+
+FROM variations
+
+WHERE variation_pct < 0
+
+ORDER BY variation_pct ASC, produit;
+
 
 -- ==========================================================
--- ANALYSE 6
--- Parcours des prix depuis la pandémie
+-- ANALYSIS 6
+-- HISTORICAL PRICE TRAJECTORY
 --
--- Question métier :
--- Pour chaque produit, comparer :
--- - le prix de janvier 2020
--- - le prix maximal observé
--- - la date du pic
--- - le prix final en septembre 2026
+-- Business Question:
+-- How did each product's price evolve between
+-- January 2020 and September 2026?
 --
--- Objectif :
--- Déterminer si un produit :
--- - continue sa progression,
--- - est toujours à son sommet,
--- - ou a corrigé après une période d'inflation.
+-- Methodology:
+-- Compare:
+-- 1. Initial price in January 2020
+-- 2. Historical maximum price
+-- 3. Earliest date of the historical maximum
+-- 4. Final price in September 2026
+--
+-- Duplicate prevention:
+-- ROW_NUMBER() selects exactly one historical
+-- maximum observation per product.
+--
+-- Expected:
+-- One observation per product.
+--
+-- Note:
+-- This analysis uses specific monthly observations.
+-- It is not seasonally adjusted.
 -- ==========================================================
 
-WITH initial_datas AS(
-SELECT
-	produit,
-	prix as prix_jan_2020
-FROM
-	food_prices_clean
-WHERE date='2020-01-01'
+WITH prix_initial AS (
+    SELECT
+        produit,
+        prix AS prix_jan_2020
+    FROM food_prices_clean
+    WHERE date = '2020-01-01'
 ),
 
-final_datas AS(
-SELECT
-	produit,
-	prix as prix_final
-FROM
-	food_prices_clean
-WHERE date='2026-09-01'
+prix_final AS (
+    SELECT
+        produit,
+        prix AS prix_sept_2026
+    FROM food_prices_clean
+    WHERE date = '2026-09-01'
 ),
 
-maximum AS(
-SELECT
-	produit,
-	MAX(prix) as prix_max
-FROM
-	food_prices_clean
-GROUP BY produit
+ranked_peaks AS (
+    SELECT
+        produit,
+        prix AS prix_max,
+        date AS date_du_pic,
+
+        ROW_NUMBER() OVER (
+            PARTITION BY produit
+            ORDER BY prix DESC, date ASC
+        ) AS rn
+
+    FROM food_prices_clean
 ),
 
-pic AS (
-SELECT
-	food_prices_clean.produit,
-	maximum.prix_max,
-	food_prices_clean.date as date_pic
-FROM food_prices_clean
-JOIN maximum ON food_prices_clean.produit = maximum.produit  AND food_prices_clean.prix = maximum.prix_max
+historical_peaks AS (
+    SELECT
+        produit,
+        prix_max,
+        date_du_pic
+
+    FROM ranked_peaks
+
+    WHERE rn = 1
 )
 
 SELECT
-	initial_datas.produit,
-	initial_datas.prix_jan_2020,
-	pic.prix_max,
-	pic.date_pic,
-	final_datas.prix_final
-	
-FROM	initial_datas
-JOIN	final_datas ON final_datas.produit=initial_datas.produit
-JOIN	pic ON		initial_datas.produit=pic.produit;
+    pi.produit,
+    pi.prix_jan_2020,
+    hp.prix_max,
+    hp.date_du_pic,
+    pf.prix_sept_2026,
+
+    ROUND(
+        (
+            (pf.prix_sept_2026 - pi.prix_jan_2020)
+            / NULLIF(pi.prix_jan_2020, 0)
+        ) * 100,
+        2
+    ) AS variation_pct,
+
+    ROUND(
+        (
+            (pf.prix_sept_2026 - hp.prix_max)
+            / NULLIF(hp.prix_max, 0)
+        ) * 100,
+        2
+    ) AS variation_depuis_pic_pct
+
+FROM prix_initial pi
+
+JOIN prix_final pf
+    ON pi.produit = pf.produit
+
+JOIN historical_peaks hp
+    ON pi.produit = hp.produit
+
+ORDER BY variation_pct DESC, pi.produit;
