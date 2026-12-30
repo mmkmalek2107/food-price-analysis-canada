@@ -1,19 +1,20 @@
 -- ==========================================================
--- Create import table
+-- 01_create_table.sql
 --
 -- Purpose:
--- Receive raw CSV data before data quality transformations.
+-- Create the staging table used to import the processed CSV.
 --
 -- Source:
 -- data/processed/food_prices_long.csv
 --
 -- Notes:
--- Price values are imported as TEXT because
--- the CSV contains French decimal separators (,).
---
--- Numeric conversion is performed later in:
+-- Prices are initially stored as TEXT because the source
+-- uses French decimal separators (e.g. 13,91).
+-- Numeric conversion is performed in:
 -- 03b_clean_price_column.sql
 -- ==========================================================
+
+DROP TABLE IF EXISTS food_prices;
 
 CREATE TABLE food_prices (
     produit TEXT,
@@ -21,5 +22,6 @@ CREATE TABLE food_prices (
     annee INTEGER,
     prix TEXT,
     trimestre TEXT,
-    date_entiere TEXT
+    date TEXT,
+    categorie TEXT
 );
